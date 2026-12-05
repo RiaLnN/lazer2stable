@@ -3,13 +3,16 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
-use lazer2stable_core::beatmaps::{extract_to_songs, installed_in_stable, open_in_stable};
+use lazer2stable_core::beatmaps::{
+    assemble_from_lazer, extract_to_songs, installed_in_stable, open_in_stable,
+};
 use lazer2stable_core::bridge::{fetch_beatmaps, fetch_skins};
 use lazer2stable_core::config::Config;
 use lazer2stable_core::detector;
 use lazer2stable_core::downloader::{create_http_client, download_beatmap};
-use lazer2stable_core::skins::export_skin;
-use std::path::PathBuf;
+use lazer2stable_core::models::BeatmapSetDump;
+use lazer2stable_core::skins::{export_skin, locate_lazer_file};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -81,6 +84,43 @@ struct CliArgs {
     dry_run: bool,
 }
 
+/// Refuse to report success for a partial or empty archive.
+fn assemble_local(set: &BeatmapSetDump, files_dir: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    if !set.files.iter().any(|file| {
+        Path::new(&file.filename)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("osu"))
+    }) {
+        bail!(
+            "Beatmap set {} has no .osu files in its local metadata",
+            set.online_id
+        );
+    }
+
+    for file in &set.files {
+        if locate_lazer_file(files_dir, &file.hash).is_none() {
+            bail!(
+                "File '{}' is missing from the local lazer store",
+                file.filename
+            );
+        }
+    }
+
+    // Keep local exports separate from mirror downloads (which may be cached).
+    let dir = cache_dir.join("local");
+    let target = dir.join(format!("{}.osz", set.online_id));
+    let partial = dir.join(format!("{}.{}.osz.part", set.online_id, std::process::id()));
+    let result = assemble_from_lazer(set, files_dir, &partial).and_then(|_| {
+        std::fs::rename(&partial, &target).context("Failed to publish local archive")
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result?;
+    Ok(target)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -123,6 +163,9 @@ async fn main() -> Result<()> {
 
     let migrate_skins = !args.beatmaps_only && config.skins.enabled;
     let migrate_beatmaps = !args.skins_only && config.beatmaps.enabled;
+
+    let mut skin_failures = 0;
+    let mut beatmap_failures = 0;
 
     println!("==================================================");
     println!("       lazer2stable - Migration Tool v2.0         ");
@@ -220,11 +263,16 @@ async fn main() -> Result<()> {
 
                 if let Err(err) = export_skin(skin, &files_dir, osk_path.as_deref(), target_skins) {
                     eprintln!("\nError exporting skin '{}': {}", skin.name, err);
+                    skin_failures += 1;
                 }
                 pb.inc(1);
             }
             pb.finish_with_message("Skin migration finished.");
-            println!("Custom skins migrated successfully.");
+            println!(
+                "Skin migration finished. Succeeded: {}, Failed: {}",
+                skins.len() - skin_failures,
+                skin_failures
+            );
         }
         println!("--------------------------------------------------");
     }
@@ -265,8 +313,19 @@ async fn main() -> Result<()> {
                 );
             }
         } else if !beatmaps.is_empty() {
-            let Some(ref songs_path) = songs_dir else {
-                bail!("Songs directory must be specified for beatmap migration");
+            let open_mode = match config.beatmaps.delivery_mode.as_str() {
+                "open" => true,
+                "extract" => false,
+                mode => bail!("Unknown beatmap delivery mode: {mode} (expected extract or open)"),
+            };
+            if !open_mode && songs_dir.is_none() {
+                bail!("Songs directory must be specified for extract mode");
+            }
+
+            let http_client = match config.beatmaps.source_mode.as_str() {
+                "local" => None,
+                "network" => Some(create_http_client(config.beatmaps.osu_session.as_deref())?),
+                mode => bail!("Unknown beatmap source mode: {mode} (expected local or network)"),
             };
 
             let pb = ProgressBar::new(beatmaps.len() as u64);
@@ -278,10 +337,8 @@ async fn main() -> Result<()> {
                     .progress_chars("#>-"),
             );
 
-            let http_client = create_http_client(config.beatmaps.osu_session.as_deref())?;
             let semaphore = Arc::new(Semaphore::new(config.beatmaps.concurrency.max(1)));
             let cache_dir = config.paths.cache_dir.join("osz");
-            let delivery_mode = config.beatmaps.delivery_mode.clone();
             let sources = config.beatmaps.sources.clone();
             let no_video = config.beatmaps.no_video;
 
@@ -293,43 +350,53 @@ async fn main() -> Result<()> {
                 let sem = semaphore.clone();
                 let client = http_client.clone();
                 let c_dir = cache_dir.clone();
-                let s_path = songs_path.clone();
-                let d_mode = delivery_mode.clone();
+                let songs_path = songs_dir.clone();
+                let files_dir = files_dir.clone();
                 let srcs = sources.clone();
                 let pb_clone = pb.clone();
                 let succ = succeeded.clone();
                 let fail = failed.clone();
 
                 let task = tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
+                    let _permit = sem
+                        .acquire()
+                        .await
+                        .expect("migration semaphore is never closed");
+                    let id = set.online_id;
                     pb_clone.set_message(format!("{} - {}", set.artist, set.title));
 
-                    let download_res =
-                        download_beatmap(&client, set.online_id, &srcs, no_video, &c_dir, 3).await;
+                    let archive = if let Some(client) = client {
+                        download_beatmap(&client, id, &srcs, no_video, &c_dir, 3)
+                            .await
+                            .context("Download failed")
+                    } else {
+                        match tokio::task::spawn_blocking(move || {
+                            assemble_local(&set, &files_dir, &c_dir)
+                        })
+                        .await
+                        {
+                            Ok(result) => result.context("Local assembly failed"),
+                            Err(err) => Err(err).context("Local assembly task failed"),
+                        }
+                    };
 
-                    match download_res {
-                        Ok(osz_path) => {
-                            if d_mode == "open" {
-                                if let Err(e) = open_in_stable(&osz_path, None) {
-                                    eprintln!("\nFailed to open osz {}: {}", set.online_id, e);
-                                    fail.fetch_add(1, Ordering::SeqCst);
-                                } else {
-                                    succ.fetch_add(1, Ordering::SeqCst);
-                                }
-                            } else {
-                                if let Err(e) = extract_to_songs(&osz_path, &s_path, set.online_id)
-                                {
-                                    eprintln!("\nFailed to extract osz {}: {}", set.online_id, e);
-                                    fail.fetch_add(1, Ordering::SeqCst);
-                                } else {
-                                    succ.fetch_add(1, Ordering::SeqCst);
-                                }
-                            }
+                    let result = archive.and_then(|path| {
+                        if open_mode {
+                            open_in_stable(&path, None).context("Could not open archive")
+                        } else {
+                            let songs_path = songs_path
+                                .as_deref()
+                                .context("Songs directory is required")?;
+                            extract_to_songs(&path, songs_path, id)
+                                .map(|_| ())
+                                .context("Could not extract archive")
                         }
-                        Err(err) => {
-                            eprintln!("\nDownload error for set {}: {}", set.online_id, err);
-                            fail.fetch_add(1, Ordering::SeqCst);
-                        }
+                    });
+                    if let Err(err) = result {
+                        eprintln!("\nBeatmap set {id} failed: {err:#}");
+                        fail.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        succ.fetch_add(1, Ordering::SeqCst);
                     }
                     pb_clone.inc(1);
                 });
@@ -337,19 +404,26 @@ async fn main() -> Result<()> {
             }
 
             for t in tasks {
-                let _ = t.await;
+                if let Err(err) = t.await {
+                    eprintln!("Beatmap migration task failed: {err}");
+                    failed.fetch_add(1, Ordering::SeqCst);
+                }
             }
 
+            beatmap_failures = failed.load(Ordering::SeqCst);
             pb.finish_with_message("Beatmap migration completed.");
             println!(
                 "Beatmap migration finished. Succeeded: {}, Failed: {}",
                 succeeded.load(Ordering::SeqCst),
-                failed.load(Ordering::SeqCst)
+                beatmap_failures
             );
         }
         println!("--------------------------------------------------");
     }
 
+    if skin_failures > 0 || beatmap_failures > 0 {
+        bail!("Migration finished with failures: {beatmap_failures} beatmap set(s), {skin_failures} skin(s)");
+    }
     println!("All migration tasks finished.");
     Ok(())
 }
