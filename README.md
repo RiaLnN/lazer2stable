@@ -28,17 +28,16 @@ Your lazer data is **never modified**. The tool only reads from it.
 
 ## Download
 
-1. Open the [**Releases page**](https://github.com/RiaLnN/lazer2stable/releases/latest).
-2. Download the archive for your system:
+Choose the archive for your system from the [latest release](https://github.com/RiaLnN/lazer2stable/releases/latest).
 
-| System | File |
-| --- | --- |
-| Windows (64-bit) | `lazer2stable-vX.Y.Z-windows-x64.zip` |
-| Linux (64-bit) | `lazer2stable-vX.Y.Z-linux-x64.tar.gz` |
+| System | Download | Launch from the extracted folder |
+| --- | --- | --- |
+| Windows (x64) | [`lazer2stable-windows-x64.zip`](https://github.com/RiaLnN/lazer2stable/releases/latest/download/lazer2stable-windows-x64.zip) | `lazer2stable-gui.exe` |
+| Linux (x64) | [`lazer2stable-linux-x64.tar.gz`](https://github.com/RiaLnN/lazer2stable/releases/latest/download/lazer2stable-linux-x64.tar.gz) | `./lazer2stable-gui` |
 
-3. Extract it anywhere. **Keep all files together**, especially the `bridge` folder, the app needs it.
+Extract the **entire** archive to a folder. Keep `bridge/` alongside the executables: it reads the osu!lazer database. The release includes the bridge runtime, so you don't need to install .NET or Rust.
 
-You do **not** need to install .NET, Rust or anything else.
+On Linux, open a terminal in the extracted folder and run `./lazer2stable-gui`. If the window doesn't open, see [Linux GUI troubleshooting](#faq-and-troubleshooting).
 
 > **Windows note:** SmartScreen may warn about an unrecognized app because the executable is not code-signed. Click **More info → Run anyway** if you downloaded it from this repository's Releases page.
 
