@@ -1,6 +1,10 @@
 <div align="center">
 
-# lazer2stable
+<p align="center">
+  <a href="https://github.com/RiaLnN/lazer2stable/releases/latest">
+    <img alt="lazer2stable" src="docs/logo-text.png" height="84">
+  </a>
+</p>
 
 **Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks.**
 
@@ -28,14 +32,15 @@ Your lazer data is **never modified**. The tool only reads from it.
 
 ## Download
 
-Choose the archive for your system from the [latest release](https://github.com/RiaLnN/lazer2stable/releases/latest).
+1. Open the [**Releases page**](https://github.com/RiaLnN/lazer2stable/releases/latest).
+2. Download the archive for your system:
 
-| System | Download | Launch from the extracted folder |
+| Platform | Archive | Launch from the extracted folder |
 | --- | --- | --- |
-| Windows (x64) | [`lazer2stable-windows-x64.zip`](https://github.com/RiaLnN/lazer2stable/releases/latest/download/lazer2stable-windows-x64.zip) | `lazer2stable-gui.exe` |
-| Linux (x64) | [`lazer2stable-linux-x64.tar.gz`](https://github.com/RiaLnN/lazer2stable/releases/latest/download/lazer2stable-linux-x64.tar.gz) | `./lazer2stable-gui` |
+| Windows (64-bit) | `lazer2stable-vX.Y.Z-windows-x64.zip` | `lazer2stable-gui.exe` |
+| Linux (64-bit) | `lazer2stable-vX.Y.Z-linux-x64.tar.gz` | `./lazer2stable-gui` |
 
-Extract the **entire** archive to a folder. Keep `bridge/` alongside the executables: it reads the osu!lazer database. The release includes the bridge runtime, so you don't need to install .NET or Rust.
+3. Extract the **entire** archive to a folder. **Keep all files together**, especially `bridge/`: it reads the osu!lazer database. Each archive also bundles the application icon (`lazer2stable.ico` on Windows; `lazer2stable.png` and `lazer2stable.svg` on Linux). The release includes the bridge runtime, so you don't need to install .NET or Rust.
 
 On Linux, open a terminal in the extracted folder and run `./lazer2stable-gui`. If the window doesn't open, see [Linux GUI troubleshooting](#faq-and-troubleshooting).
 
@@ -196,7 +201,8 @@ lazer_to_stable/
 ├── crates/
 │   ├── core/                   # shared library (bridge, config, detector, downloader, beatmaps, skins)
 │   ├── cli/                    # command-line executable
-│   └── gui/                    # egui desktop application
+│   └── gui/                    # egui desktop application (with embedded app icon)
+├── docs/                       # app icons (logo.svg, logo-*.png, logo-text.png, lazer2stable.ico) & screenshots
 ├── packaging/                  # files bundled into release archives
 ├── config.example.toml
 └── README.md

@@ -1,5 +1,7 @@
 use lazer2stable_core::bridge;
 use lazer2stable_core::models::{BeatmapSetDump, SkinDump};
+use std::fs;
+use std::path::PathBuf;
 
 #[test]
 fn test_models_deserialization() {
@@ -38,10 +40,29 @@ fn test_models_deserialization() {
 }
 
 #[test]
+fn test_explicit_bridge_binary_errors_when_missing_and_wraps_dll() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("does-not-exist");
+    assert!(
+        bridge::find_bridge_runner(Some(&missing)).is_err(),
+        "missing explicit bridge_binary must return an error instead of falling back"
+    );
+
+    let dll_path = temp.path().join("realm-bridge.dll");
+    fs::write(&dll_path, b"dummy").unwrap();
+    let (program, args) = bridge::find_bridge_runner(Some(&dll_path)).unwrap();
+    assert_eq!(program, PathBuf::from("dotnet"));
+    assert_eq!(args, vec![dll_path.to_string_lossy().to_string()]);
+}
+
+#[test]
 fn test_fetch_from_local_realm() {
-    let lazer_dir = lazer2stable_core::detector::detect_lazer_dir().expect("lazer dir not found");
+    // Skip cleanly on CI or machines without an osu!lazer installation.
+    let Some(lazer_dir) = lazer2stable_core::detector::detect_lazer_dir() else {
+        return;
+    };
     let realm_path = lazer2stable_core::detector::default_realm_path(&lazer_dir);
-    if !realm_path.exists() {
+    if !realm_path.is_file() {
         return;
     }
 

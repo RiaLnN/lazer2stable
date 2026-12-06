@@ -73,6 +73,7 @@ jobs:
         run: |
           Copy-Item target/release/lazer2stable-gui.exe $env:PKG/
           Copy-Item target/release/lazer2stable-cli.exe $env:PKG/
+          Copy-Item docs/lazer2stable.ico $env:PKG/
           Copy-Item config.example.toml $env:PKG/
           Copy-Item README.md $env:PKG/
           if (Test-Path LICENSE) { Copy-Item LICENSE $env:PKG/ }
@@ -123,6 +124,8 @@ jobs:
       - name: Assemble package
         run: |
           cp target/release/lazer2stable-gui target/release/lazer2stable-cli "$PKG/"
+          cp docs/logo-256.png "$PKG/lazer2stable.png"
+          cp docs/logo.svg "$PKG/lazer2stable.svg"
           cp config.example.toml README.md "$PKG/"
           [ -f LICENSE ] && cp LICENSE "$PKG/" || true
           sed -e "s/__VERSION__/$RELEASE_TAG/g" -e "s/__PLATFORM__/Linux x64/g" packaging/QUICKSTART.txt > "$PKG/QUICKSTART.txt"
@@ -179,9 +182,10 @@ jobs:
 
           ```text
           lazer2stable-__TAG__-<platform>/
-          ├── lazer2stable-gui(.exe)    desktop app
+          ├── lazer2stable-gui(.exe)    desktop app (with embedded app icon)
           ├── lazer2stable-cli(.exe)    command-line tool
           ├── bridge/                   self-contained Realm bridge
+          ├── lazer2stable.ico / .png   application icon (Windows / Linux)
           ├── config.example.toml       copy to config.toml to customize
           ├── QUICKSTART.txt            short instructions
           └── README.md                 full documentation

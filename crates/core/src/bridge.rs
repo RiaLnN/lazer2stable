@@ -6,48 +6,67 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{debug, info};
 
+fn is_dll_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+}
+
+fn native_bridge_filename() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "realm-bridge.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "realm-bridge"
+    }
+}
+
 /// Locates the realm-bridge executable or fallback runner.
 pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<String>)> {
     if let Some(path) = explicit_path {
-        if path.exists() {
-            return Ok((path.to_path_buf(), vec![]));
+        if !path.exists() {
+            bail!(
+                "Configured bridge_binary does not exist at path: {}",
+                path.display()
+            );
         }
+        if is_dll_path(path) {
+            return Ok((
+                PathBuf::from("dotnet"),
+                vec![path.to_string_lossy().to_string()],
+            ));
+        }
+        return Ok((path.to_path_buf(), vec![]));
     }
+
+    let native_bin = native_bridge_filename();
 
     // Check beside current executable
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(parent) = current_exe.parent() {
-            let beside = parent.join("realm-bridge");
-            if beside.exists() {
+            let beside = parent.join(native_bin);
+            if beside.is_file() {
                 return Ok((beside, vec![]));
             }
-            let beside_exe = parent.join("realm-bridge.exe");
-            if beside_exe.exists() {
-                return Ok((beside_exe, vec![]));
-            }
             let bridge_sub = parent.join("bridge");
-            if bridge_sub.join("realm-bridge").exists() {
-                return Ok((bridge_sub.join("realm-bridge"), vec![]));
+            let sub_bin = bridge_sub.join(native_bin);
+            if sub_bin.is_file() {
+                return Ok((sub_bin, vec![]));
             }
-            if bridge_sub.join("realm-bridge.exe").exists() {
-                return Ok((bridge_sub.join("realm-bridge.exe"), vec![]));
-            }
-            if bridge_sub.join("realm-bridge.dll").exists() {
+            let sub_dll = bridge_sub.join("realm-bridge.dll");
+            if sub_dll.is_file() {
                 return Ok((
                     PathBuf::from("dotnet"),
-                    vec![bridge_sub
-                        .join("realm-bridge.dll")
-                        .to_string_lossy()
-                        .to_string()],
+                    vec![sub_dll.to_string_lossy().to_string()],
                 ));
             }
-            if parent.join("realm-bridge.dll").exists() {
+            let beside_dll = parent.join("realm-bridge.dll");
+            if beside_dll.is_file() {
                 return Ok((
                     PathBuf::from("dotnet"),
-                    vec![parent
-                        .join("realm-bridge.dll")
-                        .to_string_lossy()
-                        .to_string()],
+                    vec![beside_dll.to_string_lossy().to_string()],
                 ));
             }
         }
@@ -66,16 +85,14 @@ pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<
     }
 
     let rel_candidates = [
-        "bin/Release/net8.0/realm-bridge",
-        "bin/Release/net8.0/realm-bridge.exe",
-        "bridge/bin/Release/net8.0/realm-bridge",
-        "bridge/bin/Release/net8.0/realm-bridge.exe",
+        format!("bin/Release/net8.0/{native_bin}"),
+        format!("bridge/bin/Release/net8.0/{native_bin}"),
     ];
 
     for root in &search_roots {
-        for candidate in rel_candidates {
+        for candidate in &rel_candidates {
             let path = root.join(candidate);
-            if path.exists() {
+            if path.is_file() {
                 return Ok((path, vec![]));
             }
         }
@@ -89,7 +106,7 @@ pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<
     for root in &search_roots {
         for candidate in dll_candidates {
             let path = root.join(candidate);
-            if path.exists() {
+            if path.is_file() {
                 return Ok((
                     PathBuf::from("dotnet"),
                     vec![path.to_string_lossy().to_string()],
@@ -103,7 +120,7 @@ pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<
     for root in &search_roots {
         for candidate in csproj_candidates {
             let path = root.join(candidate);
-            if path.exists() {
+            if path.is_file() {
                 return Ok((
                     PathBuf::from("dotnet"),
                     vec![
@@ -112,6 +129,8 @@ pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<
                         path.to_string_lossy().to_string(),
                         "-c".to_string(),
                         "Release".to_string(),
+                        "-v".to_string(),
+                        "quiet".to_string(),
                         "--".to_string(),
                     ],
                 ));
@@ -120,6 +139,26 @@ pub fn find_bridge_runner(explicit_path: Option<&Path>) -> Result<(PathBuf, Vec<
     }
 
     bail!("Could not find realm-bridge binary or BeatmapDump.csproj. Please build the bridge with `dotnet build -c Release`.")
+}
+
+/// Extracts the JSON array line from stdout, tolerating any leading MSBuild output when running via `dotnet run`.
+fn extract_json_payload(stdout: &str) -> &str {
+    let trimmed = stdout.trim();
+    if trimmed.starts_with('[') {
+        return trimmed;
+    }
+
+    // `realm-bridge` writes the JSON array on a single line at the end of stdout.
+    if let Some(line) = trimmed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('[') && line.ends_with(']'))
+    {
+        return line;
+    }
+
+    trimmed
 }
 
 /// Runs realm-bridge with the given command and returns raw stdout string.
@@ -170,7 +209,7 @@ pub fn run_bridge(
     let stdout =
         String::from_utf8(output.stdout).context("Failed to parse realm-bridge stdout as UTF-8")?;
 
-    Ok(stdout)
+    Ok(extract_json_payload(&stdout).to_string())
 }
 
 /// Fetches all online beatmap sets from client.realm.

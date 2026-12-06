@@ -1,6 +1,6 @@
 [package]
 name = "lazer2stable-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["lazer2stable contributors"]
 description = "Command-line interface for lazer2stable migration"

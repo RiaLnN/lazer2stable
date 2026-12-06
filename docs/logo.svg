@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>lazer2stable logo: osu! hitcircle with lazer-to-stable transfer arrow</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9b7bff"/>
+      <stop offset="0.48" stop-color="#b85ce6"/>
+      <stop offset="1" stop-color="#ff4f9e"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7f5cf6"/>
+      <stop offset="1" stop-color="#ff5fa8"/>
+    </linearGradient>
+  </defs>
+  <!-- approach circle -->
+  <circle cx="256" cy="256" r="204" fill="none" stroke="url(#ring)" stroke-opacity=".75" stroke-width="10"/>
+  <!-- hit circle body -->
+  <circle cx="256" cy="256" r="164" fill="url(#bg)"/>
+  <!-- inner hit circle ring -->
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#ffffff" stroke-opacity=".32" stroke-width="10"/>
+  <!-- lazer-to-stable migration arrow -->
+  <path d="M174 256H330M276 200L334 256L276 312" fill="none" stroke="#ffffff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

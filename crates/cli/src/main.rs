@@ -4,15 +4,15 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use lazer2stable_core::beatmaps::{
-    assemble_from_lazer, extract_to_songs, installed_in_stable, open_in_stable,
+    assemble_local_osz, extract_to_songs, installed_in_stable, open_in_stable,
 };
 use lazer2stable_core::bridge::{fetch_beatmaps, fetch_skins};
 use lazer2stable_core::config::Config;
 use lazer2stable_core::detector;
 use lazer2stable_core::downloader::{create_http_client, download_beatmap};
-use lazer2stable_core::models::BeatmapSetDump;
-use lazer2stable_core::skins::{export_skin, locate_lazer_file};
-use std::path::{Path, PathBuf};
+use lazer2stable_core::skins::{export_skin_as, unique_sanitized_name};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 #[derive(Parser, Debug)]
 #[command(name = "lazer2stable-cli")]
 #[command(author = "lazer2stable contributors")]
-#[command(version = "2.0.0")]
+#[command(version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "Migrate beatmaps and skins from osu!lazer to osu!stable", long_about = None)]
 struct CliArgs {
     /// Path to config file
@@ -84,60 +84,37 @@ struct CliArgs {
     dry_run: bool,
 }
 
-/// Refuse to report success for a partial or empty archive.
-fn assemble_local(set: &BeatmapSetDump, files_dir: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    if !set.files.iter().any(|file| {
-        Path::new(&file.filename)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("osu"))
-    }) {
-        bail!(
-            "Beatmap set {} has no .osu files in its local metadata",
-            set.online_id
-        );
-    }
-
-    for file in &set.files {
-        if locate_lazer_file(files_dir, &file.hash).is_none() {
-            bail!(
-                "File '{}' is missing from the local lazer store",
-                file.filename
-            );
-        }
-    }
-
-    // Keep local exports separate from mirror downloads (which may be cached).
-    let dir = cache_dir.join("local");
-    let target = dir.join(format!("{}.osz", set.online_id));
-    let partial = dir.join(format!("{}.{}.osz.part", set.online_id, std::process::id()));
-    let result = assemble_from_lazer(set, files_dir, &partial).and_then(|_| {
-        std::fs::rename(&partial, &target).context("Failed to publish local archive")
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    result?;
-    Ok(target)
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let args = CliArgs::parse();
 
-    let mut config = Config::load_or_default(&args.config)
-        .context("Failed to load or initialize config file")?;
+    let mut config = if args.dry_run {
+        Config::load_without_saving(&args.config).context("Failed to load config file")?
+    } else {
+        Config::load_or_default(&args.config).context("Failed to load or initialize config file")?
+    };
 
-    // Override config with explicit CLI flags
+    // Override config with explicit CLI flags.
+    // When a parent directory is explicitly overridden on the CLI, clear stale derived
+    // child paths from config.toml unless they were also passed as CLI flags.
+    if let Some(l) = args.lazer_dir {
+        config.paths.lazer_dir = Some(l);
+        if args.realm.is_none() {
+            config.paths.realm_path = None;
+        }
+    }
     if let Some(r) = args.realm {
         config.paths.realm_path = Some(r);
     }
-    if let Some(l) = args.lazer_dir {
-        config.paths.lazer_dir = Some(l);
-    }
     if let Some(s) = args.stable_dir {
         config.paths.stable_dir = Some(s);
+        if args.songs_dir.is_none() {
+            config.paths.songs_dir = None;
+        }
+        if args.skins_dir.is_none() {
+            config.paths.skins_dir = None;
+        }
     }
     if let Some(s) = args.songs_dir {
         config.paths.songs_dir = Some(s);
@@ -168,49 +145,28 @@ async fn main() -> Result<()> {
     let mut beatmap_failures = 0;
 
     println!("==================================================");
-    println!("       lazer2stable - Migration Tool v2.0         ");
+    println!(
+        "       lazer2stable - Migration Tool v{}       ",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("==================================================");
 
     // Resolve paths
-    let lazer_dir = config
-        .paths
-        .lazer_dir
-        .clone()
-        .or_else(detector::detect_lazer_dir);
-    let stable_dir = config
-        .paths
-        .stable_dir
-        .clone()
-        .or_else(detector::detect_stable_dir);
+    let (lazer_dir, realm_path) = config.paths.resolve_lazer_paths();
+    let (stable_dir, songs_dir, skins_dir) = config.paths.resolve_stable_paths();
 
     let Some(lazer_dir) = lazer_dir else {
-        bail!("Could not detect osu!lazer directory. Please specify with --lazer-dir");
+        bail!("Could not detect osu!lazer directory. Please specify with --lazer-dir or --realm");
     };
 
-    let realm_path = config
-        .paths
-        .realm_path
-        .clone()
-        .unwrap_or_else(|| detector::default_realm_path(&lazer_dir));
+    let realm_path = realm_path.unwrap_or_else(|| detector::default_realm_path(&lazer_dir));
 
     if !realm_path.is_file() {
         bail!("client.realm not found at {}", realm_path.display());
     }
 
     let files_dir = lazer_dir.join("files");
-    let stable_dir_ref = stable_dir.as_deref();
-
-    let songs_dir = config
-        .paths
-        .songs_dir
-        .clone()
-        .or_else(|| stable_dir_ref.map(detector::default_songs_dir));
-
-    let skins_dir = config
-        .paths
-        .skins_dir
-        .clone()
-        .or_else(|| stable_dir_ref.map(detector::default_skins_dir));
+    let stable_exe = stable_dir.as_deref().map(detector::default_stable_exe);
 
     println!("Lazer directory : {}", lazer_dir.display());
     println!("Realm database  : {}", realm_path.display());
@@ -238,6 +194,12 @@ async fn main() -> Result<()> {
                 println!(" - [Skin] '{}' ({} files)", skin.name, skin.files.len());
             }
         } else if !skins.is_empty() {
+            if config.skins.unpack_to_stable && skins_dir.is_none() {
+                eprintln!(
+                    "Warning: unpack_to_stable is enabled, but osu!stable Skins directory is not set; skipping unpack."
+                );
+            }
+
             let pb = ProgressBar::new(skins.len() as u64);
             pb.set_style(
                 ProgressStyle::default_bar()
@@ -246,11 +208,12 @@ async fn main() -> Result<()> {
             );
 
             let osk_export_dir = config.paths.cache_dir.join("skins");
+            let mut used_skin_names = HashSet::new();
             for skin in &skins {
                 pb.set_message(skin.name.clone());
+                let unique_name = unique_sanitized_name(&skin.name, &mut used_skin_names);
                 let osk_path = if config.skins.export_as_osk {
-                    let safe = lazer2stable_core::skins::sanitize_name(&skin.name);
-                    Some(osk_export_dir.join(format!("{}.osk", safe)))
+                    Some(osk_export_dir.join(format!("{unique_name}.osk")))
                 } else {
                     None
                 };
@@ -261,8 +224,14 @@ async fn main() -> Result<()> {
                     None
                 };
 
-                if let Err(err) = export_skin(skin, &files_dir, osk_path.as_deref(), target_skins) {
-                    eprintln!("\nError exporting skin '{}': {}", skin.name, err);
+                if let Err(err) = export_skin_as(
+                    skin,
+                    &unique_name,
+                    &files_dir,
+                    osk_path.as_deref(),
+                    target_skins,
+                ) {
+                    pb.suspend(|| eprintln!("Error exporting skin '{}': {err:#}", skin.name));
                     skin_failures += 1;
                 }
                 pb.inc(1);
@@ -351,6 +320,7 @@ async fn main() -> Result<()> {
                 let client = http_client.clone();
                 let c_dir = cache_dir.clone();
                 let songs_path = songs_dir.clone();
+                let stable_exe = stable_exe.clone();
                 let files_dir = files_dir.clone();
                 let srcs = sources.clone();
                 let pb_clone = pb.clone();
@@ -371,7 +341,7 @@ async fn main() -> Result<()> {
                             .context("Download failed")
                     } else {
                         match tokio::task::spawn_blocking(move || {
-                            assemble_local(&set, &files_dir, &c_dir)
+                            assemble_local_osz(&set, &files_dir, &c_dir, no_video)
                         })
                         .await
                         {
@@ -380,20 +350,34 @@ async fn main() -> Result<()> {
                         }
                     };
 
-                    let result = archive.and_then(|path| {
-                        if open_mode {
-                            open_in_stable(&path, None).context("Could not open archive")
-                        } else {
-                            let songs_path = songs_path
-                                .as_deref()
-                                .context("Songs directory is required")?;
-                            extract_to_songs(&path, songs_path, id)
-                                .map(|_| ())
-                                .context("Could not extract archive")
+                    let result = match archive {
+                        Ok(path) => {
+                            if open_mode {
+                                open_in_stable(&path, stable_exe.as_deref())
+                                    .context("Could not open archive")
+                            } else {
+                                match songs_path {
+                                    Some(songs_path) => {
+                                        match tokio::task::spawn_blocking(move || {
+                                            extract_to_songs(&path, &songs_path, id)
+                                        })
+                                        .await
+                                        {
+                                            Ok(res) => {
+                                                res.map(|_| ()).context("Could not extract archive")
+                                            }
+                                            Err(err) => Err(err).context("Extraction task failed"),
+                                        }
+                                    }
+                                    None => Err(anyhow::anyhow!("Songs directory is required")),
+                                }
+                            }
                         }
-                    });
+                        Err(err) => Err(err),
+                    };
+
                     if let Err(err) = result {
-                        eprintln!("\nBeatmap set {id} failed: {err:#}");
+                        pb_clone.suspend(|| eprintln!("Beatmap set {id} failed: {err:#}"));
                         fail.fetch_add(1, Ordering::SeqCst);
                     } else {
                         succ.fetch_add(1, Ordering::SeqCst);
@@ -405,7 +389,7 @@ async fn main() -> Result<()> {
 
             for t in tasks {
                 if let Err(err) = t.await {
-                    eprintln!("Beatmap migration task failed: {err}");
+                    pb.suspend(|| eprintln!("Beatmap migration task failed: {err}"));
                     failed.fetch_add(1, Ordering::SeqCst);
                 }
             }

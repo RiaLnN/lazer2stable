@@ -1,4 +1,5 @@
 use lazer2stable_core::config::Config;
+use std::path::PathBuf;
 
 #[test]
 fn test_default_config_serialization() {
@@ -28,12 +29,63 @@ fn test_config_save_and_load() {
 }
 
 #[test]
-fn test_detector_lazer_dir() {
-    let lazer_dir = lazer2stable_core::detector::detect_lazer_dir();
-    assert!(
-        lazer_dir.is_some(),
-        "lazer installation should be detected on this machine"
+fn test_partial_toml_deserialization_and_default_cache_dir() {
+    let partial = r#"
+[beatmaps]
+no_video = true
+"#;
+    let config: Config = toml::from_str(partial).expect("partial config should deserialize");
+    assert!(config.beatmaps.no_video);
+    assert!(config.beatmaps.enabled);
+    assert_eq!(config.beatmaps.source_mode, "network");
+    assert_eq!(config.beatmaps.concurrency, 4);
+    assert_eq!(config.paths.cache_dir, PathBuf::from("cache"));
+
+    let partial_paths = r#"
+[paths]
+lazer_dir = "/custom/lazer"
+"#;
+    let config2: Config =
+        toml::from_str(partial_paths).expect("partial paths section should deserialize");
+    assert_eq!(
+        config2.paths.lazer_dir,
+        Some(PathBuf::from("/custom/lazer"))
     );
-    let realm = lazer2stable_core::detector::default_realm_path(&lazer_dir.unwrap());
-    assert!(realm.exists(), "detected client.realm file should exist");
+    assert_eq!(config2.paths.cache_dir, PathBuf::from("cache"));
+}
+
+#[test]
+fn test_load_without_saving_does_not_create_file() {
+    let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+    let config_path = temp_dir.path().join("dry_run_config.toml");
+    assert!(!config_path.exists());
+
+    let _cfg = Config::load_without_saving(&config_path).expect("should load defaults");
+    assert!(
+        !config_path.exists(),
+        "load_without_saving must not create a file on disk"
+    );
+}
+
+#[test]
+fn test_resolve_lazer_dir_from_realm_path() {
+    let mut cfg = Config::default();
+    cfg.paths.lazer_dir = None;
+    cfg.paths.realm_path = Some(PathBuf::from("/tmp/custom-osu/client.realm"));
+
+    let (lazer_dir, realm_path) = cfg.paths.resolve_lazer_paths();
+    assert_eq!(lazer_dir, Some(PathBuf::from("/tmp/custom-osu")));
+    assert_eq!(
+        realm_path,
+        Some(PathBuf::from("/tmp/custom-osu/client.realm"))
+    );
+}
+
+#[test]
+fn test_detector_lazer_dir() {
+    // CI runners do not have osu!lazer installed; validate default_realm_path only if detected.
+    if let Some(lazer_dir) = lazer2stable_core::detector::detect_lazer_dir() {
+        let realm = lazer2stable_core::detector::default_realm_path(&lazer_dir);
+        assert_eq!(realm, lazer_dir.join("client.realm"));
+    }
 }

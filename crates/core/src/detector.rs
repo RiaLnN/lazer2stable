@@ -6,42 +6,40 @@ use std::path::{Path, PathBuf};
 /// Attempts to detect the default installation directory for osu!lazer.
 pub fn detect_lazer_dir() -> Option<PathBuf> {
     let base_dirs = BaseDirs::new()?;
+    let mut candidates = Vec::new();
 
     #[cfg(target_os = "windows")]
     {
         // On Windows: %APPDATA%\osu
-        let dir = base_dirs.config_dir().join("osu");
-        if dir.exists() {
-            return Some(dir);
-        }
+        candidates.push(base_dirs.config_dir().join("osu"));
     }
 
     #[cfg(target_os = "linux")]
     {
         // 1. Native Linux: ~/.local/share/osu
-        let native = base_dirs.data_dir().join("osu");
-        if native.exists() {
-            return Some(native);
-        }
+        candidates.push(base_dirs.data_dir().join("osu"));
 
         // 2. Flatpak: ~/.var/app/sh.ppy.osu/data/osu
         let home = base_dirs.home_dir();
-        let flatpak = home.join(".var/app/sh.ppy.osu/data/osu");
-        if flatpak.exists() {
-            return Some(flatpak);
-        }
+        candidates.push(home.join(".var/app/sh.ppy.osu/data/osu"));
     }
 
     #[cfg(target_os = "macos")]
     {
         // macOS: ~/Library/Application Support/osu
-        let dir = base_dirs.data_dir().join("osu");
-        if dir.exists() {
-            return Some(dir);
-        }
+        candidates.push(base_dirs.data_dir().join("osu"));
     }
 
-    None
+    // Prefer a candidate that actually contains client.realm so an empty directory
+    // (e.g. ~/.local/share/osu) does not shadow a real Flatpak installation.
+    if let Some(dir) = candidates
+        .iter()
+        .find(|dir| default_realm_path(dir).is_file())
+    {
+        return Some(dir.clone());
+    }
+
+    candidates.into_iter().find(|dir| dir.exists())
 }
 
 /// Attempts to detect the default installation directory for osu!stable.
@@ -62,6 +60,7 @@ pub fn detect_stable_dir() -> Option<PathBuf> {
     {
         let home = base_dirs.home_dir();
         let candidates = [
+            home.join(".local/share/osu-wine/osu!"),
             home.join(".wine/drive_c/osu!"),
             home.join(".wine/drive_c/Program Files/osu!"),
             home.join(".wine/drive_c/users")
@@ -94,6 +93,11 @@ pub fn default_songs_dir(stable_dir: &Path) -> PathBuf {
 /// Resolves the default Skins directory from the stable directory.
 pub fn default_skins_dir(stable_dir: &Path) -> PathBuf {
     stable_dir.join("Skins")
+}
+
+/// Resolves the default osu!.exe executable path from the stable directory.
+pub fn default_stable_exe(stable_dir: &Path) -> PathBuf {
+    stable_dir.join("osu!.exe")
 }
 
 #[cfg(target_os = "linux")]

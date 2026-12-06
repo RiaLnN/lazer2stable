@@ -1,5 +1,8 @@
 use lazer2stable_core::models::{NamedFile, SkinDump};
-use lazer2stable_core::skins::{export_skin, locate_lazer_file, sanitize_name};
+use lazer2stable_core::skins::{
+    export_skin, locate_lazer_file, sanitize_name, unique_sanitized_name,
+};
+use std::collections::HashSet;
 use std::fs;
 
 #[test]
@@ -15,8 +18,10 @@ fn test_locate_lazer_file() {
     let found = locate_lazer_file(&files_dir, hash);
     assert_eq!(found, Some(expected_path));
 
-    let not_found = locate_lazer_file(&files_dir, "nonexistent");
-    assert_eq!(not_found, None);
+    assert_eq!(locate_lazer_file(&files_dir, "nonexistent"), None);
+    // Non-ASCII and traversal hashes must safely return None without panicking.
+    assert_eq!(locate_lazer_file(&files_dir, "🔥абв"), None);
+    assert_eq!(locate_lazer_file(&files_dir, "../../etc/passwd"), None);
 }
 
 #[test]
@@ -26,6 +31,55 @@ fn test_sanitize_name() {
         "Skin_ _Best_ _ _osu!_"
     );
     assert_eq!(sanitize_name("Normal Skin"), "Normal Skin");
+    assert_eq!(sanitize_name("foo ."), "foo");
+    assert_eq!(sanitize_name("...   "), "unnamed_skin");
+    assert_eq!(sanitize_name("CON"), "_CON");
+    assert_eq!(sanitize_name("nul.txt"), "_nul.txt");
+    assert_eq!(sanitize_name("bad\nname\t"), "bad_name");
+}
+
+#[test]
+fn test_unique_sanitized_name() {
+    let mut used = HashSet::new();
+    assert_eq!(unique_sanitized_name("My/Skin", &mut used), "My_Skin");
+    assert_eq!(unique_sanitized_name("My:Skin", &mut used), "My_Skin (2)");
+    assert_eq!(unique_sanitized_name("my_skin", &mut used), "my_skin (3)");
+}
+
+#[test]
+fn test_export_skin_blocks_zip_slip_without_creating_outside_dirs() {
+    let temp = tempfile::tempdir().unwrap();
+    let lazer_files = temp.path().join("files");
+    let stable_skins_dir = temp.path().join("stable_skins");
+    let outside_dir = temp.path().join("evil_outside");
+
+    let hash = "1111111111111111";
+    let src = lazer_files.join("1").join("11").join(hash);
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, b"payload").unwrap();
+
+    for malicious in [
+        "../../evil_outside/pwn.txt",
+        "/tmp/evil_outside/pwn.txt",
+        "..",
+    ] {
+        let skin = SkinDump {
+            id: "malicious".to_string(),
+            name: "EvilSkin".to_string(),
+            creator: "".to_string(),
+            files: vec![NamedFile {
+                filename: malicious.to_string(),
+                hash: hash.to_string(),
+            }],
+        };
+
+        let res = export_skin(&skin, &lazer_files, None, Some(&stable_skins_dir));
+        assert!(res.is_err(), "expected Zip-Slip error for '{malicious}'");
+        assert!(
+            !outside_dir.exists(),
+            "outside directory must not be created for '{malicious}'"
+        );
+    }
 }
 
 #[test]
