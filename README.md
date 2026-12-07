@@ -1,14 +1,14 @@
-\<div align="center"\>
+<div align="center">
 
-\<p align="center"\> \<a href="https://github.com/RiaLnN/lazer2stable/releases/latest"\> \<img alt="lazer2stable" src="docs/logo-text.png" height="84"\> \</a\> \</p\>
+<p align="center"> <a href="https://github.com/RiaLnN/lazer2stable/releases/latest"> <img alt="lazer2stable" src="docs/logo-text.png" height="84"> </a> </p>
 
 **Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks**
 
 [Latest release](https://github.com/RiaLnN/lazer2stable/releases/latest) [Downloads](https://github.com/RiaLnN/lazer2stable/releases) [License: MIT](LICENSE) Platforms
 
-\<img src="docs/screenshot-gui.png" alt="lazer2stable GUI" width="800"\>
+<img src="docs/screenshot-gui.png" alt="lazer2stable GUI" width="800">
 
-\</div\>
+</div>
 
 ---
 
