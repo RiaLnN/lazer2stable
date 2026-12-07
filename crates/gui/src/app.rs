@@ -4,12 +4,11 @@ use crate::icons::*;
 use crossbeam_channel::{Receiver, Sender};
 use egui::{vec2, Color32, ProgressBar, RichText, Ui};
 use lazer2stable_core::beatmaps::{
-    assemble_local_osz, extract_to_songs, installed_in_stable, open_in_stable,
+    assemble_local_osz, copy_to_songs, open_in_stable, InstalledBeatmaps,
 };
 use lazer2stable_core::bridge::{fetch_beatmaps, fetch_skins};
 use lazer2stable_core::config::Config;
 use lazer2stable_core::detector;
-use lazer2stable_core::downloader::{create_http_client, download_beatmap_cancellable};
 use lazer2stable_core::models::{BeatmapSetDump, SkinDump};
 use lazer2stable_core::skins::{export_skin_as, unique_sanitized_name};
 use std::collections::HashSet;
@@ -18,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 
 const APP_LOGO: egui::ImageSource<'static> = egui::include_image!("../../../docs/logo-64.png");
 
@@ -200,7 +198,7 @@ impl Lazer2StableApp {
             let beatmaps_ok = match fetch_beatmaps(&realm_path, bridge_bin) {
                 Ok(beatmaps) => {
                     let _ = tx.send(WorkerEvent::Log(format!(
-                        "Found {} online beatmap sets in realm",
+                        "Found {} beatmap sets in realm",
                         beatmaps.len()
                     )));
                     let _ = tx.send(WorkerEvent::BeatmapsLoaded(beatmaps));
@@ -219,7 +217,7 @@ impl Lazer2StableApp {
         });
     }
 
-    /// Starts the migration process in a background thread.
+    /// Starts the local offline migration process in a background thread.
     pub fn start_migration(&mut self) {
         if self.is_migrating || self.is_scanning {
             return;
@@ -244,299 +242,218 @@ impl Lazer2StableApp {
         let beatmaps_to_export = self.beatmaps.clone();
 
         thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build();
+            let (lazer_dir, _) = config.paths.resolve_lazer_paths();
+            let (stable_dir, songs_dir, skins_dir) = config.paths.resolve_stable_paths();
 
-            let Ok(rt) = rt else {
+            let Some(lazer_dir) = lazer_dir else {
                 let _ = tx.send(WorkerEvent::Error(
-                    "Failed to initialize async runtime".to_string(),
+                    "osu!lazer directory not found".to_string(),
                 ));
                 return;
             };
 
-            rt.block_on(async {
-                let (lazer_dir, _) = config.paths.resolve_lazer_paths();
-                let (stable_dir, songs_dir, skins_dir) = config.paths.resolve_stable_paths();
+            let files_dir = lazer_dir.join("files");
+            let stable_exe = stable_dir.as_deref().map(detector::default_stable_exe);
 
-                let Some(lazer_dir) = lazer_dir else {
-                    let _ = tx.send(WorkerEvent::Error(
-                        "osu!lazer directory not found".to_string(),
+            let total_succeeded = AtomicUsize::new(0);
+            let total_failed = AtomicUsize::new(0);
+
+            // 1. Migrate Skins
+            if config.skins.enabled && !skins_to_export.is_empty() {
+                let _ = tx.send(WorkerEvent::Status("Migrating skins...".to_string()));
+                if config.skins.unpack_to_stable && skins_dir.is_none() {
+                    let _ = tx.send(WorkerEvent::Log(
+                        "Warning: unpack_to_stable is enabled, but osu!stable Skins directory is not set; skipping unpack.".to_string(),
                     ));
-                    return;
-                };
+                }
 
-                let files_dir = lazer_dir.join("files");
-                let stable_exe = stable_dir.as_deref().map(detector::default_stable_exe);
+                let total_skins = skins_to_export.len();
+                let osk_export_dir = config.paths.cache_dir.join("skins");
+                let mut used_skin_names = HashSet::new();
 
-                let total_succeeded = Arc::new(AtomicUsize::new(0));
-                let total_failed = Arc::new(AtomicUsize::new(0));
-
-                // 1. Migrate Skins
-                if config.skins.enabled && !skins_to_export.is_empty() {
-                    let _ = tx.send(WorkerEvent::Status("Migrating skins...".to_string()));
-                    if config.skins.unpack_to_stable && skins_dir.is_none() {
-                        let _ = tx.send(WorkerEvent::Log(
-                            "Warning: unpack_to_stable is enabled, but osu!stable Skins directory is not set; skipping unpack.".to_string(),
-                        ));
+                for (idx, skin) in skins_to_export.into_iter().enumerate() {
+                    if cancel.load(Ordering::SeqCst) {
+                        let _ =
+                            tx.send(WorkerEvent::Log("Migration cancelled by user.".to_string()));
+                        break;
                     }
 
-                    let total_skins = skins_to_export.len();
-                    let osk_export_dir = config.paths.cache_dir.join("skins");
-                    let mut used_skin_names = HashSet::new();
+                    let unique_name = unique_sanitized_name(&skin.name, &mut used_skin_names);
+                    let osk_path = if config.skins.export_as_osk {
+                        Some(osk_export_dir.join(format!("{unique_name}.osk")))
+                    } else {
+                        None
+                    };
 
-                    for (idx, skin) in skins_to_export.into_iter().enumerate() {
-                        if cancel.load(Ordering::SeqCst) {
-                            let _ = tx
-                                .send(WorkerEvent::Log("Migration cancelled by user.".to_string()));
-                            break;
+                    let target_skins = if config.skins.unpack_to_stable {
+                        skins_dir.as_deref()
+                    } else {
+                        None
+                    };
+
+                    match export_skin_as(
+                        &skin,
+                        &unique_name,
+                        &files_dir,
+                        osk_path.as_deref(),
+                        target_skins,
+                    ) {
+                        Ok(()) => {
+                            total_succeeded.fetch_add(1, Ordering::SeqCst);
+                            let _ =
+                                tx.send(WorkerEvent::Log(format!("Exported skin: {}", skin.name)));
                         }
-
-                        let unique_name =
-                            unique_sanitized_name(&skin.name, &mut used_skin_names);
-                        let osk_path = if config.skins.export_as_osk {
-                            Some(osk_export_dir.join(format!("{unique_name}.osk")))
-                        } else {
-                            None
-                        };
-
-                        let target_skins = if config.skins.unpack_to_stable {
-                            skins_dir.as_deref()
-                        } else {
-                            None
-                        };
-
-                        match export_skin_as(
-                            &skin,
-                            &unique_name,
-                            &files_dir,
-                            osk_path.as_deref(),
-                            target_skins,
-                        ) {
-                            Ok(()) => {
-                                total_succeeded.fetch_add(1, Ordering::SeqCst);
-                                let _ = tx.send(WorkerEvent::Log(format!(
-                                    "Exported skin: {}",
-                                    skin.name
-                                )));
-                            }
-                            Err(e) => {
-                                total_failed.fetch_add(1, Ordering::SeqCst);
-                                let _ = tx.send(WorkerEvent::Log(format!(
-                                    "Error exporting skin {}: {:#}",
-                                    skin.name, e
-                                )));
-                            }
+                        Err(e) => {
+                            total_failed.fetch_add(1, Ordering::SeqCst);
+                            let _ = tx.send(WorkerEvent::Log(format!(
+                                "Error exporting skin {}: {:#}",
+                                skin.name, e
+                            )));
                         }
+                    }
 
-                        let _ = tx.send(WorkerEvent::Progress {
-                            current: idx + 1,
-                            total: total_skins,
-                            item_name: format!("Skin: {}", skin.name),
-                        });
+                    let _ = tx.send(WorkerEvent::Progress {
+                        current: idx + 1,
+                        total: total_skins,
+                        item_name: format!("Skin: {}", skin.name),
+                    });
+                }
+            }
+
+            // 2. Migrate Beatmaps locally from lazer storage
+            if config.beatmaps.enabled
+                && !beatmaps_to_export.is_empty()
+                && !cancel.load(Ordering::SeqCst)
+            {
+                let open_mode = match config.beatmaps.delivery_mode.as_str() {
+                    "open" => true,
+                    "extract" | "copy" => false,
+                    other => {
+                        let _ = tx.send(WorkerEvent::Error(format!(
+                            "Unknown delivery mode: {other}"
+                        )));
+                        return;
+                    }
+                };
+
+                if !open_mode && songs_dir.is_none() {
+                    let _ = tx.send(WorkerEvent::Error(
+                        "Songs directory not specified".to_string(),
+                    ));
+                    return;
+                }
+
+                let _ = tx.send(WorkerEvent::Status("Migrating beatmaps...".to_string()));
+
+                let mut beatmaps = beatmaps_to_export;
+                if config.beatmaps.skip_existing {
+                    if let Some(ref s_dir) = songs_dir {
+                        let existing = InstalledBeatmaps::scan(s_dir);
+                        let before = beatmaps.len();
+                        beatmaps.retain(|b| !existing.contains(b));
+                        let skipped = before - beatmaps.len();
+                        if skipped > 0 {
+                            let _ = tx.send(WorkerEvent::Log(format!(
+                                "Skipped {skipped} beatmap set(s) already installed in stable"
+                            )));
+                        }
                     }
                 }
 
-                // 2. Migrate Beatmaps
-                if config.beatmaps.enabled
-                    && !beatmaps_to_export.is_empty()
-                    && !cancel.load(Ordering::SeqCst)
-                {
-                    let open_mode = match config.beatmaps.delivery_mode.as_str() {
-                        "open" => true,
-                        "extract" => false,
-                        other => {
-                            let _ = tx.send(WorkerEvent::Error(format!(
-                                "Unknown delivery mode: {other}"
-                            )));
-                            return;
-                        }
-                    };
+                let total_maps = beatmaps.len();
+                let _ = tx.send(WorkerEvent::Log(format!(
+                    "Beatmaps to transfer locally: {total_maps}"
+                )));
 
-                    if !open_mode && songs_dir.is_none() {
-                        let _ = tx.send(WorkerEvent::Error(
-                            "Songs directory not specified".to_string(),
-                        ));
-                        return;
-                    }
+                if total_maps > 0 {
+                    let _ = tx.send(WorkerEvent::Progress {
+                        current: 0,
+                        total: total_maps,
+                        item_name: "Starting beatmaps...".to_string(),
+                    });
 
-                    let http_client = match config.beatmaps.source_mode.as_str() {
-                        "local" => None,
-                        "network" => match create_http_client(config.beatmaps.osu_session.as_deref()) {
-                            Ok(c) => Some(c),
-                            Err(e) => {
-                                let _ = tx.send(WorkerEvent::Error(format!(
-                                    "Failed to build HTTP client: {}",
-                                    e
-                                )));
-                                return;
-                            }
-                        },
-                        other => {
-                            let _ = tx.send(WorkerEvent::Error(format!(
-                                "Unknown source mode: {other}"
-                            )));
-                            return;
-                        }
-                    };
+                    let mut used_names = HashSet::new();
+                    let work_items: Vec<_> = beatmaps
+                        .into_iter()
+                        .map(|set| {
+                            let folder =
+                                unique_sanitized_name(&set.target_folder_name(), &mut used_names);
+                            (set, folder)
+                        })
+                        .collect();
 
-                    let _ = tx.send(WorkerEvent::Status("Migrating beatmaps...".to_string()));
+                    let no_video = config.beatmaps.no_video;
+                    let cache_dir = &config.paths.cache_dir;
+                    let songs_dir_ref = songs_dir.as_deref();
+                    let stable_exe_ref = stable_exe.as_deref();
 
-                    let mut beatmaps = beatmaps_to_export;
-                    if config.beatmaps.skip_existing {
-                        if let Some(ref s_dir) = songs_dir {
-                            let existing = installed_in_stable(s_dir);
-                            beatmaps.retain(|b| !existing.contains(&b.online_id));
-                        }
-                    }
+                    let next_idx = AtomicUsize::new(0);
+                    let completed = AtomicUsize::new(0);
 
-                    let total_maps = beatmaps.len();
-                    let mode_label = if http_client.is_some() {
-                        "download/extract"
+                    let worker_count = if open_mode {
+                        1
                     } else {
-                        "assemble locally"
+                        thread::available_parallelism()
+                            .map(|n| n.get().clamp(1, 4))
+                            .unwrap_or(2)
                     };
-                    let _ = tx.send(WorkerEvent::Log(format!(
-                        "Beatmaps to {mode_label}: {total_maps}"
-                    )));
 
-                    if total_maps > 0 {
-                        let _ = tx.send(WorkerEvent::Progress {
-                            current: 0,
-                            total: total_maps,
-                            item_name: "Starting beatmaps...".to_string(),
-                        });
-
-                        let semaphore =
-                            Arc::new(Semaphore::new(config.beatmaps.concurrency.max(1)));
-                        let cache_dir = config.paths.cache_dir.join("osz");
-                        let sources = config.beatmaps.sources.clone();
-                        let no_video = config.beatmaps.no_video;
-                        let completed = Arc::new(AtomicUsize::new(0));
-
-                        let mut tasks = Vec::with_capacity(total_maps);
-
-                        for set in beatmaps {
-                            let sem = semaphore.clone();
-                            let client = http_client.clone();
-                            let c_dir = cache_dir.clone();
-                            let songs_path = songs_dir.clone();
-                            let stable_exe = stable_exe.clone();
-                            let files_dir = files_dir.clone();
-                            let srcs = sources.clone();
-                            let tx = tx.clone();
-                            let cancel = cancel.clone();
-                            let succ = total_succeeded.clone();
-                            let fail = total_failed.clone();
-                            let done_counter = completed.clone();
-
-                            let task = tokio::spawn(async move {
-                                let _permit = sem
-                                    .acquire()
-                                    .await
-                                    .expect("migration semaphore is never closed");
-
+                    thread::scope(|scope| {
+                        for _ in 0..worker_count {
+                            scope.spawn(|| loop {
                                 if cancel.load(Ordering::SeqCst) {
-                                    return;
+                                    break;
                                 }
-
-                                let id = set.online_id;
-                                let label = format!("{} - {}", set.artist, set.title);
-
-                                let archive = if let Some(client) = client {
-                                    download_beatmap_cancellable(
-                                        &client,
-                                        id,
-                                        &srcs,
-                                        no_video,
-                                        &c_dir,
-                                        3,
-                                        Some(&cancel),
-                                    )
-                                    .await
-                                } else {
-                                    let set_clone = set.clone();
-                                    match tokio::task::spawn_blocking(move || {
-                                        assemble_local_osz(&set_clone, &files_dir, &c_dir, no_video)
-                                    })
-                                    .await
-                                    {
-                                        Ok(res) => res,
-                                        Err(err) => Err(anyhow::anyhow!(
-                                            "Local assembly task failed: {err}"
-                                        )),
-                                    }
+                                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                                let Some((set, folder_name)) = work_items.get(idx) else {
+                                    break;
                                 };
 
-                                if cancel.load(Ordering::SeqCst) {
-                                    return;
-                                }
+                                let label = set.display_label();
+                                let res = if open_mode {
+                                    assemble_local_osz(
+                                        set,
+                                        &files_dir,
+                                        cache_dir,
+                                        folder_name,
+                                        no_video,
+                                    )
+                                    .and_then(|osz| open_in_stable(&osz, stable_exe_ref))
+                                } else if let Some(s_dir) = songs_dir_ref {
+                                    copy_to_songs(set, &files_dir, s_dir, folder_name, no_video)
+                                        .map(|_| ())
+                                } else {
+                                    Err(anyhow::anyhow!("Songs directory not specified"))
+                                };
 
-                                match archive {
-                                    Ok(osz_path) => {
-                                        let deliver_res = if open_mode {
-                                            open_in_stable(&osz_path, stable_exe.as_deref())
-                                        } else if let Some(s_path) = songs_path {
-                                            match tokio::task::spawn_blocking(move || {
-                                                extract_to_songs(&osz_path, &s_path, id)
-                                            })
-                                            .await
-                                            {
-                                                Ok(res) => res.map(|_| ()),
-                                                Err(err) => Err(anyhow::anyhow!(
-                                                    "Extraction task failed: {err}"
-                                                )),
-                                            }
-                                        } else {
-                                            Err(anyhow::anyhow!("Songs directory not specified"))
-                                        };
-
-                                        match deliver_res {
-                                            Ok(()) => {
-                                                succ.fetch_add(1, Ordering::SeqCst);
-                                            }
-                                            Err(e) => {
-                                                fail.fetch_add(1, Ordering::SeqCst);
-                                                let _ = tx.send(WorkerEvent::Log(format!(
-                                                    "Failed to deliver beatmap set {id}: {e:#}"
-                                                )));
-                                            }
-                                        }
+                                match res {
+                                    Ok(()) => {
+                                        total_succeeded.fetch_add(1, Ordering::SeqCst);
                                     }
                                     Err(err) => {
-                                        fail.fetch_add(1, Ordering::SeqCst);
+                                        total_failed.fetch_add(1, Ordering::SeqCst);
                                         let _ = tx.send(WorkerEvent::Log(format!(
-                                            "Failed for set {id}: {err:#}"
+                                            "Failed for '{label}': {err:#}"
                                         )));
                                     }
                                 }
 
-                                let finished = done_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                                let finished = completed.fetch_add(1, Ordering::SeqCst) + 1;
                                 let _ = tx.send(WorkerEvent::Progress {
                                     current: finished,
                                     total: total_maps,
                                     item_name: label,
                                 });
                             });
-                            tasks.push(task);
                         }
-
-                        for t in tasks {
-                            if let Err(err) = t.await {
-                                total_failed.fetch_add(1, Ordering::SeqCst);
-                                let _ = tx.send(WorkerEvent::Log(format!(
-                                    "Beatmap task panicked: {err}"
-                                )));
-                            }
-                        }
-                    }
+                    });
                 }
+            }
 
-                let _ = tx.send(WorkerEvent::Done {
-                    succeeded: total_succeeded.load(Ordering::SeqCst),
-                    failed: total_failed.load(Ordering::SeqCst),
-                    cancelled: cancel.load(Ordering::SeqCst),
-                });
+            let _ = tx.send(WorkerEvent::Done {
+                succeeded: total_succeeded.load(Ordering::SeqCst),
+                failed: total_failed.load(Ordering::SeqCst),
+                cancelled: cancel.load(Ordering::SeqCst),
             });
         });
     }
@@ -810,7 +727,14 @@ fn tab_button(
 impl Lazer2StableApp {
     fn render_beatmaps_tab(&mut self, ui: &mut Ui) {
         ui.heading("Beatmaps Migration");
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Beatmaps are copied directly from osu!lazer's local storage — 100% offline, preserving original files and MD5 hashes.",
+            )
+            .weak(),
+        );
+        ui.add_space(8.0);
 
         ui.checkbox(
             &mut self.config.beatmaps.enabled,
@@ -822,34 +746,18 @@ impl Lazer2StableApp {
         ui.add_enabled_ui(self.config.beatmaps.enabled, |ui| {
             ui.group(|ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Import Method").strong());
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(
-                        &mut self.config.beatmaps.source_mode,
-                        "network".to_string(),
-                        "Download via online mirrors (recommended)",
-                    );
-                    ui.radio_value(
-                        &mut self.config.beatmaps.source_mode,
-                        "local".to_string(),
-                        "Assemble offline from lazer cache",
-                    );
-                });
-                ui.add_space(8.0);
-
                 ui.label(RichText::new("Delivery Target").strong());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.radio_value(
                         &mut self.config.beatmaps.delivery_mode,
                         "extract".to_string(),
-                        "Extract directly to Songs/ folder (fast)",
+                        "Copy directly to Songs/ folder (fast, recommended)",
                     );
                     ui.radio_value(
                         &mut self.config.beatmaps.delivery_mode,
                         "open".to_string(),
-                        "Launch each .osz with osu!.exe",
+                        "Build .osz and launch with osu!.exe",
                     );
                 });
             });
@@ -866,13 +774,13 @@ impl Lazer2StableApp {
                 );
                 ui.checkbox(
                     &mut self.config.beatmaps.no_video,
-                    "Exclude video tracks (saves bandwidth and disk space)",
+                    "Exclude video tracks (saves disk space)",
                 );
             });
 
             ui.add_space(10.0);
             ui.label(format!(
-                "Online beatmap sets found in lazer: {}",
+                "Beatmap sets found in lazer: {}",
                 self.beatmaps.len()
             ));
         });
@@ -967,7 +875,6 @@ impl Lazer2StableApp {
             false,
         );
         if lazer_changed {
-            // Keep realm_path synced with the newly chosen lazer_dir unless the user overrides it below.
             self.config.paths.realm_path = None;
             self.path_inputs.realm_path.clear();
         }
@@ -1017,18 +924,6 @@ impl Lazer2StableApp {
             "Defaults to <Stable Directory>/Skins",
             false,
         );
-
-        ui.add_space(14.0);
-        ui.separator();
-        ui.add_space(8.0);
-
-        ui.horizontal(|ui| {
-            ui.label("Network Concurrency:");
-            ui.add(egui::Slider::new(
-                &mut self.config.beatmaps.concurrency,
-                1..=16,
-            ));
-        });
 
         ui.add_space(14.0);
 

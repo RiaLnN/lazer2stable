@@ -204,8 +204,8 @@ jobs:
           ## Notes
 
           - Access to `client.realm` is strictly read-only.
+          - 100% offline: beatmaps and skins are copied directly from osu!lazer's local `files/` storage (preserving original MD5 hashes and supporting local/unsubmitted maps).
           - Linux GUI needs GTK 3 and the usual X11/Wayland libraries installed.
-          - Beatmaps are downloaded from mirrors (catboy, nerinyan, osudirect) unless you pick the local offline mode.
 
           ## Verify your download
 

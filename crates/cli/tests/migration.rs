@@ -9,12 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAP: &[u8] = b"osu file format v14\n";
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const VID_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(dump_json: &str) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -28,17 +29,17 @@ impl Fixture {
         let fixture = Self(path);
         fs::create_dir(fixture.0.join("files")).unwrap();
         fs::write(fixture.0.join("client.realm"), []).unwrap();
-        // Empty source list makes the network failure test deterministic and keeps all tests offline.
+
         let mut config = lazer2stable_core::config::Config::default();
         config.paths.bridge_binary = Some("./bridge.sh".into());
         config.paths.cache_dir = "cache".into();
-        config.beatmaps.sources.clear();
         config.save(&fixture.0.join("config.toml")).unwrap();
+
         let script = format!(
             r#"#!/bin/sh
 [ "$1" = dump-beatmaps ] || exit 2
 cat <<'JSON'
-[{{"online_id":42,"title":"Fixture","artist":"Fixture","files":[{{"filename":"fixture.osu","hash":"{HASH}"}}]}}]
+{dump_json}
 JSON
 "#
         );
@@ -48,26 +49,23 @@ JSON
         fixture
     }
 
-    fn migrate(&self, source_mode: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_lazer2stable-cli"))
-            .current_dir(&self.0)
-            .args([
-                "--config",
-                "config.toml",
-                "--lazer-dir",
-                ".",
-                "--stable-dir",
-                "stable",
-                "--songs-dir",
-                "stable/Songs",
-                "--beatmaps-only",
-                "--mode",
-                "extract",
-                "--source-mode",
-                source_mode,
-            ])
-            .output()
-            .unwrap()
+    fn migrate(&self, extra_args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lazer2stable-cli"));
+        cmd.current_dir(&self.0).args([
+            "--config",
+            "config.toml",
+            "--lazer-dir",
+            ".",
+            "--stable-dir",
+            "stable",
+            "--songs-dir",
+            "stable/Songs",
+            "--beatmaps-only",
+            "--mode",
+            "extract",
+        ]);
+        cmd.args(extra_args);
+        cmd.output().unwrap()
     }
 }
 
@@ -78,36 +76,40 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn local_mode_builds_and_extracts_a_map_with_no_mirrors() {
-    let fixture = Fixture::new();
+fn local_copy_transfers_online_and_unsubmitted_maps() {
+    let json = format!(
+        r#"[
+            {{"id":"u1","online_id":42,"title":"Fixture","artist":"Artist","files":[{{"filename":"fixture.osu","hash":"{HASH}"}},{{"filename":"clip.mp4","hash":"{VID_HASH}"}}]}},
+            {{"id":"u2","online_id":-1,"title":"Unsubmitted","artist":"Mapper","files":[{{"filename":"local.osu","hash":"{HASH}"}}]}}
+        ]"#
+    );
+    let fixture = Fixture::new(&json);
     fs::write(fixture.0.join("files").join(HASH), MAP).unwrap();
-    let output = fixture.migrate("local");
+    fs::write(fixture.0.join("files").join(VID_HASH), b"video").unwrap();
+
+    let output = fixture.migrate(&["--no-video"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(fixture.0.join("cache/osz/local/42.osz").is_file());
-    assert_eq!(
-        fs::read(fixture.0.join("stable/Songs/42/fixture.osu")).unwrap(),
-        MAP
-    );
+
+    let online_dir = fixture.0.join("stable/Songs/42 Artist - Fixture");
+    assert_eq!(fs::read(online_dir.join("fixture.osu")).unwrap(), MAP);
+    assert!(!online_dir.join("clip.mp4").exists());
+
+    let local_dir = fixture.0.join("stable/Songs/Mapper - Unsubmitted");
+    assert_eq!(fs::read(local_dir.join("local.osu")).unwrap(), MAP);
 }
 
 #[test]
 fn missing_local_file_returns_failure_and_does_not_deliver_a_map() {
-    let fixture = Fixture::new();
-    let output = fixture.migrate("local");
+    let json = format!(
+        r#"[{{"id":"u1","online_id":42,"title":"Fixture","artist":"Artist","files":[{{"filename":"fixture.osu","hash":"{HASH}"}}]}}]"#
+    );
+    let fixture = Fixture::new(&json);
+    let output = fixture.migrate(&[]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("missing from the local lazer store"));
-    assert!(!fixture.0.join("stable/Songs/42").exists());
-    assert!(!fixture.0.join("cache/osz/local/42.osz").exists());
-}
-
-#[test]
-fn network_download_failure_returns_a_nonzero_exit_code() {
-    let fixture = Fixture::new();
-    let output = fixture.migrate("network");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Download failed"));
+    assert!(!fixture.0.join("stable/Songs/42 Artist - Fixture").exists());
 }

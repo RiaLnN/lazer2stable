@@ -1,6 +1,6 @@
 [package]
 name = "lazer2stable-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["lazer2stable contributors"]
 description = "Core library for migrating osu!lazer beatmaps and skins to osu!stable"
@@ -14,8 +14,6 @@ anyhow = "1.0"
 tracing = "0.1"
 serde_json = "1.0"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "cookies"] }
-tokio = { version = "1.43", features = ["sync", "time", "rt", "fs", "macros"] }
 
 [dev-dependencies]
 tempfile = "3.17"

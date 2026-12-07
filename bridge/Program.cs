@@ -48,14 +48,28 @@ static int DumpBeatmaps(string realmPath)
         using var realm = Realm.GetInstance(config);
 
         var result = new List<object>();
-        var seen = new HashSet<int>();
+        var seenOnline = new HashSet<int>();
+        var seenLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var set in realm.DynamicApi.All("BeatmapSet"))
         {
             if (Safe(() => set.DynamicApi.Get<bool>("DeletePending"), false)) continue;
+            if (Safe(() => set.DynamicApi.Get<bool>("Protected"), false)) continue;
 
+            var files = ExtractFiles(set);
+            if (files.Count == 0) continue;
+
+            string id = Safe(() => set.DynamicApi.Get<object>("ID")?.ToString(), Guid.NewGuid().ToString()) ?? "";
             int onlineId = Safe(() => set.DynamicApi.Get<int>("OnlineID"), -1);
-            if (onlineId <= 0 || !seen.Add(onlineId)) continue;
+
+            if (onlineId > 0)
+            {
+                if (!seenOnline.Add(onlineId)) continue;
+            }
+            else
+            {
+                if (!seenLocal.Add(id)) continue;
+            }
 
             string title = "", artist = "";
             try
@@ -73,12 +87,10 @@ static int DumpBeatmaps(string realmPath)
                 // Metadata is optional for display
             }
 
-            var files = ExtractFiles(set);
-
-            result.Add(new { online_id = onlineId, title, artist, files });
+            result.Add(new { id, online_id = onlineId, title, artist, files });
         }
 
-        Console.Error.WriteLine($"found {result.Count} online beatmap sets");
+        Console.Error.WriteLine($"found {result.Count} beatmap sets");
         Console.Out.WriteLine(JsonSerializer.Serialize(result));
         return 0;
     }

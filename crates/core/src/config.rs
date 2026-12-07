@@ -58,7 +58,7 @@ pub struct PathsConfig {
     /// Path to Skins directory in stable. If None, resolves to stable_dir/Skins.
     pub skins_dir: Option<PathBuf>,
 
-    /// Directory used for caching downloaded .osz archives and temporary files.
+    /// Directory used for exported .osz/.osk archives and temporary files.
     pub cache_dir: PathBuf,
 
     /// Optional explicit path to compiled realm-bridge executable.
@@ -121,50 +121,30 @@ impl PathsConfig {
     }
 }
 
-/// Beatmap migration configuration.
+/// Beatmap migration configuration (local offline transfer from osu!lazer storage).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BeatmapsConfig {
     /// Whether beatmap migration is enabled.
     pub enabled: bool,
 
-    /// Beatmap source mode: "network" (online mirrors) or "local" (direct extraction from lazer store).
-    pub source_mode: String,
-
-    /// Beatmap delivery mode: "extract" (unpack to Songs/) or "open" (launch via osu!.exe).
+    /// Beatmap delivery mode: "extract" (copy directly to Songs/) or "open" (build .osz and launch via osu!.exe).
     pub delivery_mode: String,
 
-    /// Whether to skip downloading video files to save bandwidth and storage.
+    /// Whether to skip video files to save disk space.
     pub no_video: bool,
 
     /// Whether to skip beatmaps that are already installed in stable's Songs directory.
     pub skip_existing: bool,
-
-    /// Concurrency limit for simultaneous network downloads.
-    pub concurrency: usize,
-
-    /// Prioritized list of download mirror sources (e.g. "catboy", "nerinyan", "osudirect").
-    pub sources: Vec<String>,
-
-    /// Optional osu_session cookie for official website downloading.
-    pub osu_session: Option<String>,
 }
 
 impl Default for BeatmapsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            source_mode: "network".to_string(),
             delivery_mode: "extract".to_string(),
             no_video: false,
             skip_existing: true,
-            concurrency: 4,
-            sources: vec![
-                "catboy".to_string(),
-                "nerinyan".to_string(),
-                "osudirect".to_string(),
-            ],
-            osu_session: None,
         }
     }
 }

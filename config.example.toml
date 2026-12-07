@@ -18,7 +18,7 @@
 # Path to stable Skins directory (defaults to stable_dir/Skins if not set)
 # skins_dir = ""
 
-# Cache directory for temporary files, downloaded .osz archives, and exported skins
+# Cache directory for exported .osz/.osk archives and temporary files
 cache_dir = "cache"
 
 # Optional explicit path to compiled realm-bridge binary
@@ -28,30 +28,16 @@ cache_dir = "cache"
 # Enable or disable beatmap migration
 enabled = true
 
-# Beatmap source mode:
-# - "network": downloads latest official .osz from online mirrors (recommended)
-# - "local": assembles .osz offline directly from lazer's content-addressed files/ store
-source_mode = "network"
-
 # Beatmap delivery target:
-# - "extract": extracts beatmaps directly into Songs/<id>/ (fast and reliable for thousands of maps)
-# - "open": launches each .osz through osu!.exe
+# - "extract": copies beatmap files directly into Songs/<id> <artist> - <title>/ (fast, recommended)
+# - "open": builds a .osz archive and launches it through osu!.exe
 delivery_mode = "extract"
 
-# Exclude video files to save internet bandwidth and disk space
+# Exclude video files to save disk space
 no_video = false
 
-# Skip downloading/importing beatmaps already found in stable's Songs folder
+# Skip beatmaps already found in stable's Songs folder
 skip_existing = true
-
-# Number of concurrent network downloads
-concurrency = 4
-
-# Prioritized mirror list (fallbacks are tried in order upon 404 or connection failures)
-sources = ["catboy", "nerinyan", "osudirect"]
-
-# Optional osu_session cookie if you want to enable downloading from the official osu.ppy.sh website
-# osu_session = ""
 
 [skins]
 # Enable or disable custom skins migration

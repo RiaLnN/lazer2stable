@@ -7,10 +7,10 @@ fn test_default_config_serialization() {
     let toml_str = toml::to_string(&config).expect("failed to serialize");
     let deserialized: Config = toml::from_str(&toml_str).expect("failed to deserialize");
     assert_eq!(
-        config.beatmaps.concurrency,
-        deserialized.beatmaps.concurrency
+        config.beatmaps.delivery_mode,
+        deserialized.beatmaps.delivery_mode
     );
-    assert_eq!(config.beatmaps.source_mode, "network");
+    assert_eq!(config.beatmaps.delivery_mode, "extract");
     assert!(config.beatmaps.enabled);
     assert!(config.skins.enabled);
 }
@@ -21,24 +21,27 @@ fn test_config_save_and_load() {
     let config_path = temp_dir.path().join("config.toml");
 
     let mut config = Config::default();
-    config.beatmaps.concurrency = 8;
+    config.beatmaps.no_video = true;
     config.save(&config_path).expect("failed to save config");
 
     let loaded = Config::load_or_default(&config_path).expect("failed to load config");
-    assert_eq!(loaded.beatmaps.concurrency, 8);
+    assert!(loaded.beatmaps.no_video);
 }
 
 #[test]
-fn test_partial_toml_deserialization_and_default_cache_dir() {
-    let partial = r#"
+fn test_partial_and_legacy_toml_deserialization() {
+    // Legacy v0.2 configs containing source_mode/concurrency/sources must still load cleanly.
+    let legacy = r#"
 [beatmaps]
 no_video = true
+source_mode = "network"
+concurrency = 8
+sources = ["catboy", "nerinyan"]
 "#;
-    let config: Config = toml::from_str(partial).expect("partial config should deserialize");
+    let config: Config = toml::from_str(legacy).expect("legacy/partial config should deserialize");
     assert!(config.beatmaps.no_video);
     assert!(config.beatmaps.enabled);
-    assert_eq!(config.beatmaps.source_mode, "network");
-    assert_eq!(config.beatmaps.concurrency, 4);
+    assert_eq!(config.beatmaps.delivery_mode, "extract");
     assert_eq!(config.paths.cache_dir, PathBuf::from("cache"));
 
     let partial_paths = r#"

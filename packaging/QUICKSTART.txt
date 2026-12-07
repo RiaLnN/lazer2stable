@@ -1,7 +1,7 @@
 lazer2stable __VERSION__ (__PLATFORM__)
 =====================================
 
-Migrates beatmaps and custom skins from osu!lazer to osu!stable.
+Migrates beatmaps and custom skins from osu!lazer to osu!stable — 100% offline.
 
 1. Close osu!lazer (so client.realm is not locked).
 2. Start the app:
@@ -11,10 +11,10 @@ Migrates beatmaps and custom skins from osu!lazer to osu!stable.
    in the Settings tab (GUI) or pass --realm / --stable-dir (CLI).
 
 Optional: copy config.example.toml to config.toml to change defaults
-(network/local mode, concurrency, skipping videos, etc.).
+(extract/open mode, skipping videos, etc.).
 
 Keep the "bridge" folder next to the executables, it is required.
-No .NET or Rust installation is needed.
+No .NET, Rust, or internet connection is needed.
 
 Your lazer data is never modified (read-only access).
 

@@ -4,24 +4,21 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use lazer2stable_core::beatmaps::{
-    assemble_local_osz, extract_to_songs, installed_in_stable, open_in_stable,
+    assemble_local_osz, copy_to_songs, open_in_stable, InstalledBeatmaps,
 };
 use lazer2stable_core::bridge::{fetch_beatmaps, fetch_skins};
 use lazer2stable_core::config::Config;
 use lazer2stable_core::detector;
-use lazer2stable_core::downloader::{create_http_client, download_beatmap};
 use lazer2stable_core::skins::{export_skin_as, unique_sanitized_name};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 #[derive(Parser, Debug)]
 #[command(name = "lazer2stable-cli")]
 #[command(author = "lazer2stable contributors")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
-#[command(about = "Migrate beatmaps and skins from osu!lazer to osu!stable", long_about = None)]
+#[command(about = "Migrate beatmaps and skins locally from osu!lazer to osu!stable", long_about = None)]
 struct CliArgs {
     /// Path to config file
     #[arg(short, long, default_value = "config.toml")]
@@ -47,25 +44,17 @@ struct CliArgs {
     #[arg(long)]
     skins_dir: Option<PathBuf>,
 
-    /// Delivery mode for beatmaps: "extract" (unpack to Songs/) or "open" (launch via osu!.exe)
+    /// Delivery mode for beatmaps: "extract" (copy directly to Songs/) or "open" (build .osz and launch via osu!.exe)
     #[arg(long)]
     mode: Option<String>,
 
-    /// Source mode for beatmaps: "network" (download from mirrors) or "local" (assemble from lazer store)
-    #[arg(long)]
-    source_mode: Option<String>,
-
-    /// Download beatmaps without video tracks to save bandwidth and disk space
+    /// Exclude video tracks to save disk space
     #[arg(long)]
     no_video: bool,
 
     /// Do not skip beatmaps already found in stable's Songs directory
     #[arg(long)]
     no_skip_installed: bool,
-
-    /// Number of concurrent network downloads
-    #[arg(long)]
-    concurrency: Option<usize>,
 
     /// Migrate only custom skins
     #[arg(long)]
@@ -84,8 +73,7 @@ struct CliArgs {
     dry_run: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let args = CliArgs::parse();
 
@@ -125,17 +113,11 @@ async fn main() -> Result<()> {
     if let Some(m) = args.mode {
         config.beatmaps.delivery_mode = m;
     }
-    if let Some(sm) = args.source_mode {
-        config.beatmaps.source_mode = sm;
-    }
     if args.no_video {
         config.beatmaps.no_video = true;
     }
     if args.no_skip_installed {
         config.beatmaps.skip_existing = false;
-    }
-    if let Some(c) = args.concurrency {
-        config.beatmaps.concurrency = c;
     }
 
     let migrate_skins = !args.beatmaps_only && config.skins.enabled;
@@ -246,20 +228,20 @@ async fn main() -> Result<()> {
         println!("--------------------------------------------------");
     }
 
-    // 2. Process Beatmaps
+    // 2. Process Beatmaps (local offline transfer from lazer storage)
     if migrate_beatmaps {
-        println!("Scanning online beatmaps from client.realm...");
+        println!("Scanning beatmaps from client.realm...");
         let mut beatmaps = fetch_beatmaps(&realm_path, config.paths.bridge_binary.as_deref())
             .context("Failed to fetch beatmaps from realm")?;
 
         let total_in_realm = beatmaps.len();
-        println!("Found {} online beatmap set(s) in lazer.", total_in_realm);
+        println!("Found {} beatmap set(s) in lazer.", total_in_realm);
 
         if config.beatmaps.skip_existing {
             if let Some(ref s_dir) = songs_dir {
-                let existing = installed_in_stable(s_dir);
+                let existing = InstalledBeatmaps::scan(s_dir);
                 let before = beatmaps.len();
-                beatmaps.retain(|b| !existing.contains(&b.online_id));
+                beatmaps.retain(|b| !existing.contains(b));
                 println!(
                     "Skipping {} beatmap set(s) already installed in stable.",
                     before - beatmaps.len()
@@ -276,28 +258,32 @@ async fn main() -> Result<()> {
 
         if args.dry_run {
             for set in &beatmaps {
-                println!(
-                    " - [Beatmap] {} - {} ({})",
-                    set.artist, set.title, set.online_id
-                );
+                if set.online_id > 0 {
+                    println!(" - [Beatmap] {} ({})", set.display_label(), set.online_id);
+                } else {
+                    println!(" - [Beatmap] {} (local)", set.display_label());
+                }
             }
         } else if !beatmaps.is_empty() {
             let open_mode = match config.beatmaps.delivery_mode.as_str() {
                 "open" => true,
-                "extract" => false,
+                "extract" | "copy" => false,
                 mode => bail!("Unknown beatmap delivery mode: {mode} (expected extract or open)"),
             };
             if !open_mode && songs_dir.is_none() {
                 bail!("Songs directory must be specified for extract mode");
             }
 
-            let http_client = match config.beatmaps.source_mode.as_str() {
-                "local" => None,
-                "network" => Some(create_http_client(config.beatmaps.osu_session.as_deref())?),
-                mode => bail!("Unknown beatmap source mode: {mode} (expected local or network)"),
-            };
+            let mut used_names = HashSet::new();
+            let work_items: Vec<_> = beatmaps
+                .into_iter()
+                .map(|set| {
+                    let folder = unique_sanitized_name(&set.target_folder_name(), &mut used_names);
+                    (set, folder)
+                })
+                .collect();
 
-            let pb = ProgressBar::new(beatmaps.len() as u64);
+            let pb = ProgressBar::new(work_items.len() as u64);
             pb.set_style(
                 ProgressStyle::default_bar()
                     .template(
@@ -306,93 +292,63 @@ async fn main() -> Result<()> {
                     .progress_chars("#>-"),
             );
 
-            let semaphore = Arc::new(Semaphore::new(config.beatmaps.concurrency.max(1)));
-            let cache_dir = config.paths.cache_dir.join("osz");
-            let sources = config.beatmaps.sources.clone();
             let no_video = config.beatmaps.no_video;
+            let cache_dir = &config.paths.cache_dir;
+            let songs_dir_ref = songs_dir.as_deref();
+            let stable_exe_ref = stable_exe.as_deref();
 
-            let succeeded = Arc::new(AtomicUsize::new(0));
-            let failed = Arc::new(AtomicUsize::new(0));
-            let mut tasks = Vec::new();
+            let succeeded = AtomicUsize::new(0);
+            let failed = AtomicUsize::new(0);
+            let next_idx = AtomicUsize::new(0);
 
-            for set in beatmaps {
-                let sem = semaphore.clone();
-                let client = http_client.clone();
-                let c_dir = cache_dir.clone();
-                let songs_path = songs_dir.clone();
-                let stable_exe = stable_exe.clone();
-                let files_dir = files_dir.clone();
-                let srcs = sources.clone();
-                let pb_clone = pb.clone();
-                let succ = succeeded.clone();
-                let fail = failed.clone();
+            // Use parallel I/O workers for direct copying, single thread when launching osu!.exe
+            let worker_count = if open_mode {
+                1
+            } else {
+                std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(1, 4))
+                    .unwrap_or(2)
+            };
 
-                let task = tokio::spawn(async move {
-                    let _permit = sem
-                        .acquire()
-                        .await
-                        .expect("migration semaphore is never closed");
-                    let id = set.online_id;
-                    pb_clone.set_message(format!("{} - {}", set.artist, set.title));
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some((set, folder_name)) = work_items.get(idx) else {
+                            break;
+                        };
 
-                    let archive = if let Some(client) = client {
-                        download_beatmap(&client, id, &srcs, no_video, &c_dir, 3)
-                            .await
-                            .context("Download failed")
-                    } else {
-                        match tokio::task::spawn_blocking(move || {
-                            assemble_local_osz(&set, &files_dir, &c_dir, no_video)
-                        })
-                        .await
-                        {
-                            Ok(result) => result.context("Local assembly failed"),
-                            Err(err) => Err(err).context("Local assembly task failed"),
-                        }
-                    };
+                        let label = set.display_label();
+                        pb.set_message(label.clone());
 
-                    let result = match archive {
-                        Ok(path) => {
-                            if open_mode {
-                                open_in_stable(&path, stable_exe.as_deref())
-                                    .context("Could not open archive")
-                            } else {
-                                match songs_path {
-                                    Some(songs_path) => {
-                                        match tokio::task::spawn_blocking(move || {
-                                            extract_to_songs(&path, &songs_path, id)
-                                        })
-                                        .await
-                                        {
-                                            Ok(res) => {
-                                                res.map(|_| ()).context("Could not extract archive")
-                                            }
-                                            Err(err) => Err(err).context("Extraction task failed"),
-                                        }
-                                    }
-                                    None => Err(anyhow::anyhow!("Songs directory is required")),
+                        let result = if open_mode {
+                            assemble_local_osz(set, &files_dir, cache_dir, folder_name, no_video)
+                                .context("Local .osz assembly failed")
+                                .and_then(|osz| {
+                                    open_in_stable(&osz, stable_exe_ref)
+                                        .context("Could not open archive")
+                                })
+                        } else {
+                            match songs_dir_ref {
+                                Some(s_dir) => {
+                                    copy_to_songs(set, &files_dir, s_dir, folder_name, no_video)
+                                        .map(|_| ())
+                                        .context("Local copy failed")
                                 }
+                                None => Err(anyhow::anyhow!("Songs directory is required")),
                             }
+                        };
+
+                        if let Err(err) = result {
+                            pb.suspend(|| eprintln!("Beatmap set '{label}' failed: {err:#}"));
+                            failed.fetch_add(1, Ordering::SeqCst);
+                        } else {
+                            succeeded.fetch_add(1, Ordering::SeqCst);
                         }
-                        Err(err) => Err(err),
-                    };
-
-                    if let Err(err) = result {
-                        pb_clone.suspend(|| eprintln!("Beatmap set {id} failed: {err:#}"));
-                        fail.fetch_add(1, Ordering::SeqCst);
-                    } else {
-                        succ.fetch_add(1, Ordering::SeqCst);
-                    }
-                    pb_clone.inc(1);
-                });
-                tasks.push(task);
-            }
-
-            for t in tasks {
-                if let Err(err) = t.await {
-                    pb.suspend(|| eprintln!("Beatmap migration task failed: {err}"));
-                    failed.fetch_add(1, Ordering::SeqCst);
+                        pb.inc(1);
+                    });
                 }
-            }
+            });
 
             beatmap_failures = failed.load(Ordering::SeqCst);
             pb.finish_with_message("Beatmap migration completed.");
