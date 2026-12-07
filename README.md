@@ -52,13 +52,10 @@ On Linux, open a terminal in the extracted folder and run `./lazer2stable-gui`. 
 
 1. **Close osu!lazer.** This makes sure its database is not locked.
 2. Run `lazer2stable-gui` (`lazer2stable-gui.exe` on Windows).
-3. On the **Beatmaps** tab, choose how to deliver your maps (see [Delivery options](#delivery-options)).
-4. On the **Skins** tab, tick the skins you want, or use *Select All*.
-5. Check the **Settings** tab. Folders are detected automatically, change them only if something looks wrong.
-6. Press **Start Migration** and wait for the progress bar to finish.
-7. Start (or restart) osu!stable. Your maps and skins are there.
-
-Need details? Open the log viewer at the bottom of the window.
+3. Toggle **Beatmaps** and/or **Skins** on the main screen.
+4. Click the **Settings** gear icon in the top-right corner only if you need to adjust your `osu!lazer` / `osu!stable` folders or options (skipping videos, `.osk` copies, logs).
+5. Press **Start Migration** and wait for the progress bar to finish.
+6. Start (or restart) osu!stable. Your maps and skins are there.
 
 ---
 

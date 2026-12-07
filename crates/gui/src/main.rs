@@ -24,9 +24,9 @@ fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([820.0, 620.0])
-        .with_min_inner_size([500.0, 400.0])
-        .with_title("lazer2stable - Migration Tool");
+        .with_inner_size([560.0, 440.0])
+        .with_min_inner_size([460.0, 380.0])
+        .with_title("lazer2stable");
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
