@@ -6,7 +6,7 @@
   </a>
 </p>
 
-**Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks.**
+**Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks**
 
 [![Latest release](https://img.shields.io/github/v/release/RiaLnN/lazer2stable?style=flat-square)](https://github.com/RiaLnN/lazer2stable/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/RiaLnN/lazer2stable/total?style=flat-square)](https://github.com/RiaLnN/lazer2stable/releases)
@@ -73,19 +73,26 @@ Maps already present in stable are skipped automatically, so you can safely run 
 
 ## FAQ and troubleshooting
 
-**Is it safe? Will it break my lazer or stable?** lazer's `client.realm` is opened strictly read-only. Files are copied with path-traversal (Zip Slip) protection via atomic staging folders. Maps already in stable are skipped, not overwritten.
+**Is it safe? Will it break my lazer or stable?**
+lazer's `client.realm` is opened strictly read-only. Files are copied with path-traversal (Zip Slip) protection via atomic staging folders. Maps already in stable are skipped, not overwritten.
 
-**Does it need an internet connection?** No. All beatmaps and skins are read directly from your local osu!lazer `files/` store — no mirrors, no rate limits, and unsubmitted/local maps transfer too.
+**Does it need an internet connection?**
+No. All beatmaps and skins are read directly from your local osu!lazer `files/` store — no mirrors, no rate limits, and unsubmitted/local maps transfer too.
 
-**The tool cannot find my osu! folders.** Open the **Settings** tab (or pass `--lazer-dir`, `--stable-dir` in the CLI) and select them manually. On Windows the defaults are usually `%AppData%\osu` (lazer) and `%LocalAppData%\osu!` (stable).
+**The tool cannot find my osu! folders.**
+Open the **Settings** tab (or pass `--lazer-dir`, `--stable-dir` in the CLI) and select them manually. On Windows the defaults are usually `%AppData%\osu` (lazer) and `%LocalAppData%\osu!` (stable).
 
-**It says the database is locked or fails to read it.** Close osu!lazer completely, including the system tray, and try again.
+**It says the database is locked or fails to read it.**
+Close osu!lazer completely, including the system tray, and try again.
 
-**My new maps are not showing in stable.** Restart osu!stable (or press `F5` on song select) so it rescans the `Songs` folder.
+**My new maps are not showing in stable.**
+Restart osu!stable (or press `F5` on song select) so it rescans the `Songs` folder.
 
-**The Linux GUI does not start.** Make sure GTK 3 and the usual X11/Wayland libraries are installed (for example `libgtk-3-0` on Debian/Ubuntu).
+**The Linux GUI does not start.**
+Make sure GTK 3 and the usual X11/Wayland libraries are installed (for example `libgtk-3-0` on Debian/Ubuntu).
 
-**Does it work on macOS?** Not at the moment. Releases are provided for Windows and Linux.
+**Does it work on macOS?**
+Not at the moment. Releases are provided for Windows and Linux.
 
 ---
 
@@ -93,7 +100,7 @@ Maps already present in stable are skipped automatically, so you can safely run 
 
 Prefer a terminal? Everything the GUI does is available in the CLI:
 
-```
+```bash
 # Preview what would be migrated, changes nothing
 lazer2stable-cli --dry-run
 
@@ -112,9 +119,10 @@ lazer2stable-cli \
   --stable-dir "C:\Users\<user>\AppData\Local\osu!"
 ```
 
-\<details\> \<summary\>\<b\>All CLI options\</b\>\</summary\>
+<details>
+<summary><b>All CLI options</b></summary>
 
-```
+```text
 Options:
   -c, --config <CONFIG>            Path to config file [default: config.toml]
       --realm <REALM>              Path to osu!lazer client.realm database file
@@ -133,7 +141,7 @@ Options:
   -V, --version                    Print version
 ```
 
-\</details\>
+</details>
 
 ---
 
@@ -141,7 +149,7 @@ Options:
 
 Copy `config.example.toml` to `config.toml` (next to the executable) to change defaults:
 
-```
+```toml
 [paths]
 cache_dir = "cache"
 
@@ -163,7 +171,8 @@ CLI flags always override values from the config file.
 
 ## For developers
 
-\<details\> \<summary\>\<b\>How it works\</b\>\</summary\>
+<details>
+<summary><b>How it works</b></summary>
 
 ```
 client.realm ──(realm-bridge, C#)──> metadata ──(Rust core)──┬──> Songs/ or .osz (beatmaps)
@@ -185,13 +194,14 @@ lazer_to_stable/
 └── README.md
 ```
 
-\</details\>
+</details>
 
-\<details\> \<summary\>\<b\>Building from source\</b\>\</summary\>
+<details>
+<summary><b>Building from source</b></summary>
 
 Requirements: [Rust](https://rustup.rs/) (1.80+ or latest stable) and [.NET SDK 8.0+](https://dotnet.microsoft.com/download).
 
-```
+```bash
 # 1. Build the Realm bridge
 dotnet build bridge/BeatmapDump.csproj -c Release
 
@@ -207,14 +217,14 @@ Outputs:
 
 Run directly from source:
 
-```
+```bash
 cargo run --release -p lazer2stable-gui
 cargo run --release -p lazer2stable-cli -- --dry-run
 ```
 
 On Linux you also need the GUI development packages: `libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev`.
 
-\</details\>
+</details>
 
 Releases are built automatically by GitHub Actions when a `v*` tag is pushed.
 
