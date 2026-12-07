@@ -1,10 +1,17 @@
 <div align="center">
 
-<p align="center"> <a href="https://github.com/RiaLnN/lazer2stable/releases/latest"> <img alt="lazer2stable" src="docs/logo-text.png" height="84"> </a> </p>
+<p align="center">
+  <a href="https://github.com/RiaLnN/lazer2stable/releases/latest">
+    <img alt="lazer2stable" src="docs/logo-text.png" height="84">
+  </a>
+</p>
 
-**Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks**
+**Move your beatmaps and custom skins from osu!lazer to osu!stable in a few clicks.**
 
-[Latest release](https://github.com/RiaLnN/lazer2stable/releases/latest) [Downloads](https://github.com/RiaLnN/lazer2stable/releases) [License: MIT](LICENSE) Platforms
+[![Latest release](https://img.shields.io/github/v/release/RiaLnN/lazer2stable?style=flat-square)](https://github.com/RiaLnN/lazer2stable/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/RiaLnN/lazer2stable/total?style=flat-square)](https://github.com/RiaLnN/lazer2stable/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?style=flat-square)
 
 <img src="docs/screenshot-gui.png" alt="lazer2stable GUI" width="800">
 
